@@ -1,175 +1,130 @@
 
 <!DOCTYPE html>
-<html lang="en">
+<html>
 <head>
-<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KALYUG X MIC V2</title>
+<title>KALYUG X Virtual Mic</title>
 <style>
-*{box-sizing:border-box}
-body{margin:0;padding:20px;background:#100d19;color:white;font-family:Arial}
-h1{text-align:center;color:#c084fc}
-.card{background:#211b31;padding:18px;border-radius:18px;margin:16px 0}
-label{display:block;margin-top:17px}
-input{width:100%;accent-color:#b45cff}
-button{background:#9333ea;color:white;border:0;border-radius:12px;padding:14px;margin:8px 3px;font-size:16px}
-.value{color:#c084fc;float:right}
-#status{color:#86efac;text-align:center}
+body {
+  background:#10131c;color:white;
+  font-family:Arial;padding:20px;
+}
+.card {
+  background:#202738;padding:18px;
+  border-radius:16px;margin:15px 0;
+}
+input {width:100%}
+button {
+  padding:14px;border:0;border-radius:10px;
+  background:#13b981;color:white;font-weight:bold;
+}
 </style>
 </head>
 <body>
-<h1>🎙 KALYUG X MIC V2</h1>
+<h2>🎙️ KALYUG X MIC</h2>
+<p>Live Voice Processor</p>
+
 <div class="card">
-<h3>MIC CONTROL</h3>
-<p id="status">MIC OFF</p>
-<button onclick="startMic()">START MIC</button>
-<button onclick="stopMic()">STOP MIC</button>
+<button onclick="startMic()">START MICROPHONE</button>
+<button onclick="stopMic()">STOP</button>
+<p id="status">Microphone OFF</p>
 </div>
 
 <div class="card">
-<h3>🎚 EQUALIZER</h3>
-<div id="controls"></div>
+<label>Bass</label>
+<input id="bass" type="range" min="-15" max="15" value="0">
+<label>Treble</label>
+<input id="treble" type="range" min="-15" max="15" value="0">
+<label>Echo</label>
+<input id="echo" type="range" min="0" max="0.8" step="0.01" value="0">
+<label>Reverb</label>
+<input id="reverb" type="range" min="0" max="0.8" step="0.01" value="0">
 </div>
-
-<div class="card">
-<h3>🔊 MASTER</h3>
-<label>Master Volume <span class="value" id="masterVal">500</span></label>
-<input id="master" type="range" min="0" max="1000" value="500">
-</div>
-
-<p style="color:#aaa;text-align:center;font-size:12px">
-Use headphones for live monitoring. Effects are for browser audio, not direct phone-call routing.
-</p>
 
 <script>
 let ctx,stream,source;
-let filters=[],master,echoDelay,echoGain,echoWet;
-let convolver,reverbWet,dryGain;
+let bass,treble,delay,echoGain;
+let convolver,reverbGain,dryGain,output;
 
-const settings=[
- ["Bass", "bass"],
- ["Mid", "mid"],
- ["Treble", "treble"],
- ["Echo", "echo"],
- ["Reverb", "reverb"]
-];
+async function startMic(){
+ try {
+  ctx = new AudioContext();
+  await ctx.resume();
 
-const controls=document.getElementById("controls");
+  stream = await navigator.mediaDevices.getUserMedia({
+   audio:{echoCancellation:false,noiseSuppression:false}
+  });
 
-settings.forEach(([name,id])=>{
- let div=document.createElement("div");
- div.innerHTML=`
- <label>${name}<span class="value" id="${id}Val">0</span></label>
- <input type="range" min="0" max="1000" value="0" id="${id}">
- `;
- controls.appendChild(div);
-});
+  source = ctx.createMediaStreamSource(stream);
 
-function impulse(){
- let length=ctx.sampleRate*2;
- let buffer=ctx.createBuffer(2,length,ctx.sampleRate);
- for(let c=0;c<2;c++){
-  let data=buffer.getChannelData(c);
-  for(let i=0;i<length;i++){
-   data[i]=(Math.random()*2-1)*Math.pow(1-i/length,3);
+  bass = ctx.createBiquadFilter();
+  bass.type="lowshelf";
+  bass.frequency.value=200;
+
+  treble = ctx.createBiquadFilter();
+  treble.type="highshelf";
+  treble.frequency.value=3000;
+
+  delay=ctx.createDelay(1);
+  delay.delayTime.value=0.25;
+
+  echoGain=ctx.createGain();
+  dryGain=ctx.createGain();
+  reverbGain=ctx.createGain();
+
+  convolver=ctx.createConvolver();
+  let length=ctx.sampleRate*2;
+  let impulse=ctx.createBuffer(2,length,ctx.sampleRate);
+
+  for(let c=0;c<2;c++){
+   let data=impulse.getChannelData(c);
+   for(let i=0;i<length;i++){
+    data[i]=(Math.random()*2-1)*Math.pow(1-i/length,3);
+   }
   }
+  convolver.buffer=impulse;
+
+  output=ctx.createGain();
+
+  source.connect(bass);
+  bass.connect(treble);
+
+  treble.connect(dryGain);
+  dryGain.connect(output);
+
+  treble.connect(delay);
+  delay.connect(echoGain);
+  echoGain.connect(output);
+
+  treble.connect(convolver);
+  convolver.connect(reverbGain);
+  reverbGain.connect(output);
+
+  output.connect(ctx.destination);
+
+  document.getElementById("status").innerText="MIC ON";
+
+  ["bass","treble","echo","reverb"].forEach(id=>{
+   document.getElementById(id).oninput=update;
+  });
+  update();
+ } catch(e) {
+  document.getElementById("status").innerText=e.message;
  }
- return buffer;
-}
-
-function setupAudio(){
- source=ctx.createMediaStreamSource(stream);
-
- let bass=ctx.createBiquadFilter();
- bass.type="lowshelf";bass.frequency.value=250;
-
- let mid=ctx.createBiquadFilter();
- mid.type="peaking";mid.frequency.value=1000;mid.Q.value=1;
-
- let treble=ctx.createBiquadFilter();
- treble.type="highshelf";treble.frequency.value=4000;
-
- filters=[bass,mid,treble];
-
- source.connect(bass);
- bass.connect(mid);
- mid.connect(treble);
-
- dryGain=ctx.createGain();
- echoDelay=ctx.createDelay(1);
- echoDelay.delayTime.value=0.25;
- echoGain=ctx.createGain();
- echoWet=ctx.createGain();
- convolver=ctx.createConvolver();
- convolver.buffer=impulse();
- reverbWet=ctx.createGain();
- master=ctx.createGain();
-
- treble.connect(dryGain);
- dryGain.connect(master);
-
- treble.connect(echoDelay);
- echoDelay.connect(echoGain);
- echoGain.connect(echoDelay);
- echoDelay.connect(echoWet);
- echoWet.connect(master);
-
- treble.connect(convolver);
- convolver.connect(reverbWet);
- reverbWet.connect(master);
-
- master.connect(ctx.destination);
 }
 
 function update(){
  if(!ctx)return;
-
- let b=+document.getElementById("bass").value;
- let m=+document.getElementById("mid").value;
- let t=+document.getElementById("treble").value;
- let e=+document.getElementById("echo").value;
- let r=+document.getElementById("reverb").value;
- let v=+document.getElementById("master").value;
-
- document.getElementById("bassVal").textContent=b;
- document.getElementById("midVal").textContent=m;
- document.getElementById("trebleVal").textContent=t;
- document.getElementById("echoVal").textContent=e;
- document.getElementById("reverbVal").textContent=r;
- document.getElementById("masterVal").textContent=v;
-
- filters[0].gain.value=(b/1000)*12-6;
- filters[1].gain.value=(m/1000)*12-6;
- filters[2].gain.value=(t/1000)*12-6;
-
- echoWet.gain.value=e/1000*0.5;
- echoGain.gain.value=e/1000*0.3;
- reverbWet.gain.value=r/1000*0.5;
- master.gain.value=v/1000*0.7;
-}
-
-settings.forEach(([name,id])=>{
- document.getElementById(id).addEventListener("input",update);
-});
-document.getElementById("master").addEventListener("input",update);
-
-async function startMic(){
- try{
-  stream=await navigator.mediaDevices.getUserMedia({audio:true});
-  ctx=new (window.AudioContext||window.webkitAudioContext)();
-  await ctx.resume();
-  setupAudio();
-  update();
-  document.getElementById("status").textContent="MIC ON";
- }catch(err){
-  document.getElementById("status").textContent="MIC ERROR: "+err.message;
- }
+ bass.gain.value=+document.getElementById("bass").value;
+ treble.gain.value=+document.getElementById("treble").value;
+ echoGain.gain.value=+document.getElementById("echo").value;
+ reverbGain.gain.value=+document.getElementById("reverb").value;
 }
 
 function stopMic(){
  if(stream)stream.getTracks().forEach(t=>t.stop());
- if(ctx){ctx.close();ctx=null;}
- document.getElementById("status").textContent="MIC OFF";
+ if(ctx)ctx.close();
+ document.getElementById("status").innerText="MIC OFF";
 }
 </script>
 </body>
