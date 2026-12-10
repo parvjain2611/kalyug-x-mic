@@ -1,1 +1,195 @@
 
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KALYUG X MIC</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;padding:20px;background:#100d19;
+ color:white;font-family:Arial,sans-serif
+}
+h1{color:#c084fc;text-align:center}
+.card{
+ background:#211b31;padding:18px;
+ border-radius:18px;margin:16px 0
+}
+label{display:block;margin-top:17px}
+input{width:100%;accent-color:#b45cff}
+button{
+ border:0;border-radius:12px;padding:14px;
+ background:#a855f7;color:white;font-weight:bold;
+ margin:5px
+}
+.stop{background:#dc4565}
+.value{float:right;color:#d8b4fe}
+#status{color:#fbbf24}
+</style>
+</head>
+<body>
+
+<h1>🎙 KALYUG X MIC</h1>
+<p style="text-align:center">VIRTUAL VOICE STUDIO</p>
+
+<div class="card">
+<h3>🎤 Microphone</h3>
+<button onclick="startMic()">START MIC</button>
+<button class="stop" onclick="stopMic()">STOP</button>
+<p id="status">MIC OFF</p>
+</div>
+
+<div class="card">
+<h3>🎚 Equalizer</h3>
+
+<label>Bass <span class="value" id="bv">0 dB</span></label>
+<input id="bass" type="range" min="-15" max="15" value="0">
+
+<label>Mid <span class="value" id="mv">0 dB</span></label>
+<input id="mid" type="range" min="-15" max="15" value="0">
+
+<label>Treble <span class="value" id="tv">0 dB</span></label>
+<input id="treble" type="range" min="-15" max="15" value="0">
+</div>
+
+<div class="card">
+<h3>✨ Voice Effects</h3>
+
+<label>Echo <span class="value" id="ev">0%</span></label>
+<input id="echo" type="range" min="0" max="70" value="0">
+
+<label>Reverb <span class="value" id="rv">0%</span></label>
+<input id="reverb" type="range" min="0" max="70" value="0">
+
+<p>Pitch shifting: Coming in V2</p>
+</div>
+
+<script>
+let ctx,stream,nodes=[];
+
+function makeImpulse(context){
+ const length=context.sampleRate*2;
+ const buffer=context.createBuffer(2,length,context.sampleRate);
+ for(let c=0;c<2;c++){
+  const data=buffer.getChannelData(c);
+  for(let i=0;i<length;i++){
+   data[i]=(Math.random()*2-1)*Math.pow(1-i/length,3);
+  }
+ }
+ return buffer;
+}
+
+async function startMic(){
+ try{
+  if(ctx) await stopMic();
+
+  ctx=new AudioContext();
+  await ctx.resume();
+
+  stream=await navigator.mediaDevices.getUserMedia({
+   audio:{
+    echoCancellation:false,
+    noiseSuppression:false,
+    autoGainControl:false
+   }
+  });
+
+  const mic=ctx.createMediaStreamSource(stream);
+
+  const bass=ctx.createBiquadFilter();
+  bass.type="lowshelf";
+  bass.frequency.value=200;
+
+  const mid=ctx.createBiquadFilter();
+  mid.type="peaking";
+  mid.frequency.value=1000;
+  mid.Q.value=1;
+
+  const treble=ctx.createBiquadFilter();
+  treble.type="highshelf";
+  treble.frequency.value=4000;
+
+  const dry=ctx.createGain();
+  dry.gain.value=0.8;
+
+  const delay=ctx.createDelay(1);
+  delay.delayTime.value=0.25;
+
+  const feedback=ctx.createGain();
+  feedback.gain.value=0.25;
+
+  const echoWet=ctx.createGain();
+  echoWet.gain.value=0;
+
+  const convolver=ctx.createConvolver();
+  convolver.buffer=makeImpulse(ctx);
+
+  const reverbWet=ctx.createGain();
+  reverbWet.gain.value=0;
+
+  const master=ctx.createGain();
+  master.gain.value=0.5;
+
+  mic.connect(bass);
+  bass.connect(mid);
+  mid.connect(treble);
+
+  treble.connect(dry);
+  dry.connect(master);
+
+  treble.connect(delay);
+  delay.connect(echoWet);
+  echoWet.connect(master);
+  delay.connect(feedback);
+  feedback.connect(delay);
+
+  treble.connect(convolver);
+  convolver.connect(reverbWet);
+  reverbWet.connect(master);
+
+  master.connect(ctx.destination);
+
+  nodes={bass,mid,treble,echoWet,reverbWet};
+
+  ["bass","mid","treble","echo","reverb"].forEach(id=>{
+   document.getElementById(id).oninput=update;
+  });
+
+  update();
+  document.getElementById("status").innerText="MIC ON";
+ }catch(e){
+  document.getElementById("status").innerText=e.message;
+ }
+}
+
+function update(){
+ if(!ctx||!nodes.bass)return;
+
+ nodes.bass.gain.value=+bass.value;
+ nodes.mid.gain.value=+mid.value;
+ nodes.treble.gain.value=+treble.value;
+
+ nodes.echoWet.gain.value=echo.value/100;
+ nodes.reverbWet.gain.value=reverb.value/100;
+
+ bv.innerText=bass.value+" dB";
+ mv.innerText=mid.value+" dB";
+ tv.innerText=treble.value+" dB";
+ ev.innerText=echo.value+"%";
+ rv.innerText=reverb.value+"%";
+}
+
+async function stopMic(){
+ if(stream)stream.getTracks().forEach(t=>t.stop());
+ if(ctx){
+  await ctx.close();
+  ctx=null;
+ }
+ nodes=[];
+ document.getElementById("status").innerText="MIC OFF";
+}
+</script>
+</body>
+</html>
+
