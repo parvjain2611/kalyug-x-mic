@@ -1,131 +1,381 @@
 
-<!DOCTYPE html>
-<html>
-<head>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KALYUG X Virtual Mic</title>
-<style>
-body {
-  background:#10131c;color:white;
-  font-family:Arial;padding:20px;
-}
-.card {
-  background:#202738;padding:18px;
-  border-radius:16px;margin:15px 0;
-}
-input {width:100%}
-button {
-  padding:14px;border:0;border-radius:10px;
-  background:#13b981;color:white;font-weight:bold;
-}
-</style>
-</head>
-<body>
-<h2>🎙️ KALYUG X MIC</h2>
-<p>Live Voice Processor</p>
+name: Build KALYUG KA MIC APK
 
-<div class="card">
-<button onclick="startMic()">START MICROPHONE</button>
-<button onclick="stopMic()">STOP</button>
-<p id="status">Microphone OFF</p>
-</div>
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
 
-<div class="card">
-<label>Bass</label>
-<input id="bass" type="range" min="-15" max="15" value="0">
-<label>Treble</label>
-<input id="treble" type="range" min="-15" max="15" value="0">
-<label>Echo</label>
-<input id="echo" type="range" min="0" max="0.8" step="0.01" value="0">
-<label>Reverb</label>
-<input id="reverb" type="range" min="0" max="0.8" step="0.01" value="0">
-</div>
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-<script>
-let ctx,stream,source;
-let bass,treble,delay,echoGain;
-let convolver,reverbGain,dryGain,output;
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-async function startMic(){
- try {
-  ctx = new AudioContext();
-  await ctx.resume();
+      - name: Create Android project files
+        run: |
+          mkdir -p app/src/main/java/com/kalyug/mic
 
-  stream = await navigator.mediaDevices.getUserMedia({
-   audio:{echoCancellation:false,noiseSuppression:false}
-  });
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "KALYUG-KA-MIC"
+          include(":app")
+          EOF
 
-  source = ctx.createMediaStreamSource(stream);
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
 
-  bass = ctx.createBiquadFilter();
-  bass.type="lowshelf";
-  bass.frequency.value=200;
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
 
-  treble = ctx.createBiquadFilter();
-  treble.type="highshelf";
-  treble.frequency.value=3000;
+          android {
+              namespace = "com.kalyug.mic"
+              compileSdk = 35
 
-  delay=ctx.createDelay(1);
-  delay.delayTime.value=0.25;
+              defaultConfig {
+                  applicationId = "com.kalyug.mic"
+                  minSdk = 23
+                  targetSdk = 28
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+          }
+          EOF
 
-  echoGain=ctx.createGain();
-  dryGain=ctx.createGain();
-  reverbGain=ctx.createGain();
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <application
+                  android:allowBackup="false"
+                  android:label="KALYUG KA MIC"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
 
-  convolver=ctx.createConvolver();
-  let length=ctx.sampleRate*2;
-  let impulse=ctx.createBuffer(2,length,ctx.sampleRate);
+          cat > app/src/main/java/com/kalyug/mic/MainActivity.kt <<'EOF'
+          package com.kalyug.mic
 
-  for(let c=0;c<2;c++){
-   let data=impulse.getChannelData(c);
-   for(let i=0;i<length;i++){
-    data[i]=(Math.random()*2-1)*Math.pow(1-i/length,3);
-   }
-  }
-  convolver.buffer=impulse;
+          import android.Manifest
+          import android.app.Activity
+          import android.content.pm.PackageManager
+          import android.media.AudioFormat
+          import android.media.AudioManager
+          import android.media.AudioRecord
+          import android.media.AudioTrack
+          import android.media.MediaRecorder
+          import android.media.audiofx.BassBoost
+          import android.media.audiofx.Equalizer
+          import android.media.audiofx.LoudnessEnhancer
+          import android.media.audiofx.PresetReverb
+          import android.os.Bundle
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
 
-  output=ctx.createGain();
+          class MainActivity : Activity() {
+              private var running = false
+              private var recorder: AudioRecord? = null
+              private var player: AudioTrack? = null
+              private var worker: Thread? = null
 
-  source.connect(bass);
-  bass.connect(treble);
+              private var bass: BassBoost? = null
+              private var equalizer: Equalizer? = null
+              private var reverb: PresetReverb? = null
+              private var loudness: LoudnessEnhancer? = null
 
-  treble.connect(dryGain);
-  dryGain.connect(output);
+              private lateinit var status: TextView
+              private lateinit var toggle: Button
 
-  treble.connect(delay);
-  delay.connect(echoGain);
-  echoGain.connect(output);
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
 
-  treble.connect(convolver);
-  convolver.connect(reverbGain);
-  reverbGain.connect(output);
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(28, 28, 28, 28)
+                  }
 
-  output.connect(ctx.destination);
+                  val title = TextView(this).apply {
+                      text = "KALYUG KA MIC"
+                      textSize = 28f
+                  }
+                  layout.addView(title)
 
-  document.getElementById("status").innerText="MIC ON";
+                  status = TextView(this).apply {
+                      text = "Mic OFF"
+                      textSize = 18f
+                  }
+                  layout.addView(status)
 
-  ["bass","treble","echo","reverb"].forEach(id=>{
-   document.getElementById(id).oninput=update;
-  });
-  update();
- } catch(e) {
-  document.getElementById("status").innerText=e.message;
- }
-}
+                  toggle = Button(this).apply {
+                      text = "START MIC"
+                      setOnClickListener {
+                          if (running) stopMic() else checkPermissionAndStart()
+                      }
+                  }
+                  layout.addView(toggle)
 
-function update(){
- if(!ctx)return;
- bass.gain.value=+document.getElementById("bass").value;
- treble.gain.value=+document.getElementById("treble").value;
- echoGain.gain.value=+document.getElementById("echo").value;
- reverbGain.gain.value=+document.getElementById("reverb").value;
-}
+                  addSlider(layout, "Loudness", 1000) { value ->
+                      try {
+                          loudness?.setTargetGain(value * 10)
+                      } catch (_: Exception) {}
+                  }
 
-function stopMic(){
- if(stream)stream.getTracks().forEach(t=>t.stop());
- if(ctx)ctx.close();
- document.getElementById("status").innerText="MIC OFF";
-}
-</script>
-</body>
-</html>
+                  addSlider(layout, "Bass", 1000) { value ->
+                      try {
+                          bass?.setStrength(value.toShort())
+                      } catch (_: Exception) {}
+                  }
+
+                  addSlider(layout, "Reverb", 1000) { value ->
+                      try {
+                          reverb?.setPreset(
+                              if (value < 300) PresetReverb.PRESET_SMALLROOM
+                              else if (value < 700) PresetReverb.PRESET_MEDIUMROOM
+                              else PresetReverb.PRESET_LARGEHALL
+                          )
+                      } catch (_: Exception) {}
+                  }
+
+                  addSlider(layout, "Equalizer", 1000) { value ->
+                      try {
+                          val eq = equalizer ?: return@addSlider
+                          val range = eq.bandLevelRange
+                          val level = (range[0] +
+                              (range[1] - range[0]) * value / 1000).toShort()
+                          for (band in 0 until eq.numberOfBands) {
+                              eq.set bandLevel(band.toShort(), level)
+                          }
+                      } catch (_: Exception) {}
+                  }
+
+                  val note = TextView(this).apply {
+                      text = "Note: Effects are for mic monitoring. Snapchat may not receive processed audio."
+                      textSize = 14f
+                  }
+                  layout.addView(note)
+
+                  setContentView(layout)
+              }
+
+              private fun addSlider(
+                  layout: LinearLayout,
+                  label: String,
+                  max: Int,
+                  action: (Int) -> Unit
+              ) {
+                  val text = TextView(this).apply {
+                      text = "$label: 0"
+                      textSize = 16f
+                  }
+                  layout.addView(text)
+
+                  val seek = SeekBar(this).apply {
+                      this.max = max
+                      progress = 0
+                      setOnSeekBarChangeListener(object :
+                          SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(
+                              seekBar: SeekBar?,
+                              progress: Int,
+                              fromUser: Boolean
+                          ) {
+                              text.text = "$label: $progress"
+                              action(progress)
+                          }
+                          override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                          override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                      })
+                  }
+                  layout.addView(seek)
+              }
+
+              private fun checkPermissionAndStart() {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                      != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(
+                          arrayOf(Manifest.permission.RECORD_AUDIO), 101
+                      )
+                  } else {
+                      startMic()
+                  }
+              }
+
+              override fun onRequestPermissionsResult(
+                  requestCode: Int,
+                  permissions: Array<out String>,
+                  grantResults: IntArray
+              ) {
+                  super.onRequestPermissionsResult(
+                      requestCode, permissions, grantResults
+                  )
+                  if (requestCode == 101 &&
+                      grantResults.isNotEmpty() &&
+                      grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                      startMic()
+                  } else {
+                      Toast.makeText(
+                          this, "Microphone permission required",
+                          Toast.LENGTH_LONG
+                      ).show()
+                  }
+              }
+
+              private fun startMic() {
+                  try {
+                      val sampleRate = 16000
+                      val inputBuffer = AudioRecord.getMinBufferSize(
+                          sampleRate,
+                          AudioFormat.CHANNEL_IN_MONO,
+                          AudioFormat.ENCODING_PCM_16BIT
+                      ).coerceAtLeast(4096)
+
+                      val outputBuffer = AudioTrack.getMinBufferSize(
+                          sampleRate,
+                          AudioFormat.CHANNEL_OUT_MONO,
+                          AudioFormat.ENCODING_PCM_16BIT
+                      ).coerceAtLeast(4096)
+
+                      val output = AudioTrack(
+                          AudioManager.STREAM_MUSIC,
+                          sampleRate,
+                          AudioFormat.CHANNEL_OUT_MONO,
+                          AudioFormat.ENCODING_PCM_16BIT,
+                          outputBuffer,
+                          AudioTrack.MODE_STREAM
+                      )
+
+                      val input = AudioRecord(
+                          MediaRecorder.AudioSource.MIC,
+                          sampleRate,
+                          AudioFormat.CHANNEL_IN_MONO,
+                          AudioFormat.ENCODING_PCM_16BIT,
+                          inputBuffer
+                      )
+
+                      player = output
+                      recorder = input
+
+                      val session = output.audioSessionId
+
+                      try {
+                          bass = BassBoost(0, session).apply { enabled = true }
+                      } catch (_: Exception) {}
+
+                      try {
+                          equalizer = Equalizer(0, session).apply { enabled = true }
+                      } catch (_: Exception) {}
+
+                      try {
+                          reverb = PresetReverb(0, session).apply { enabled = true }
+                      } catch (_: Exception) {}
+
+                      try {
+                          loudness = LoudnessEnhancer(session).apply {
+                              setTargetGain(0)
+                              enabled = true
+                          }
+                      } catch (_: Exception) {}
+
+                      input.startRecording()
+                      output.play()
+
+                      running = true
+                      status.text = "Mic ON"
+                      toggle.text = "STOP MIC"
+
+                      worker = Thread {
+                          val buffer = ShortArray(2048)
+                          while (running) {
+                              val read = input.read(buffer, 0, buffer.size)
+                              if (read > 0) {
+                                  output.write(buffer, 0, read)
+                              }
+                          }
+                      }
+                      worker?.start()
+
+                  } catch (e: Exception) {
+                      stopMic()
+                      Toast.makeText(
+                          this, "Mic error: ${e.message}",
+                          Toast.LENGTH_LONG
+                      ).show()
+                  }
+              }
+
+              private fun stopMic() {
+                  running = false
+
+                  try { recorder?.stop() } catch (_: Exception) {}
+                  try { player?.stop() } catch (_: Exception) {}
+                  try { worker?.join(500) } catch (_: Exception) {}
+
+                  try { bass?.release() } catch (_: Exception) {}
+                  try { equalizer?.release() } catch (_: Exception) {}
+                  try { reverb?.release() } catch (_: Exception) {}
+                  try { loudness?.release() } catch (_: Exception) {}
+
+                  try { recorder?.release() } catch (_: Exception) {}
+                  try { player?.release() } catch (_: Exception) {}
+
+                  recorder = null
+                  player = null
+                  bass = null
+                  equalizer = null
+                  reverb = null
+                  loudness = null
+
+                  status.text = "Mic OFF"
+                  toggle.text = "START MIC"
+              }
+
+              override fun onDestroy() {
+                  stopMic()
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KALYUG-KA-MIC-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
